@@ -3,7 +3,9 @@ import { isInboxAuthed } from '@/lib/inbox-auth'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 
 function csvCell(value: unknown): string {
-  const s = value == null ? '' : String(value)
+  let s = value == null ? '' : String(value)
+  // Keep spreadsheet apps from evaluating submitted text as a formula.
+  if (/^[\s]*[=+@-]/.test(s)) s = `'${s}`
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 

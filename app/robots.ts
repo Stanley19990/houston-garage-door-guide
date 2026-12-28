@@ -1,2 +1,12 @@
 import type { MetadataRoute } from 'next'
-export default function robots(): MetadataRoute.Robots { return { rules: { userAgent: '*', allow: '/' }, sitemap: 'https://houston-garage-door-costs.vercel.app/sitemap.xml' } }
+const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : 'http://localhost:3000')
+export default function robots(): MetadataRoute.Robots {
+  return {
+    rules: [
+      { userAgent: '*', allow: '/' },
+      { userAgent: ['OAI-SearchBot', 'ChatGPT-User'], allow: '/' },
+      { userAgent: 'GPTBot', disallow: '/' },
+    ],
+    sitemap: `${siteUrl}/sitemap.xml`,
+  }
+}
