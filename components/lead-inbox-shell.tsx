@@ -10,7 +10,7 @@ const STATUSES: LeadStatus[] = ['new', 'contacted', 'quoted', 'sold', 'spam']
 
 function urgencyClass(urgency: string) {
   if (urgency === 'Emergency') return 'border-red-400/40 bg-red-400/10 text-red-300'
-  if (urgency === 'This week') return 'border-amber-400/40 bg-amber-400/10 text-amber-300'
+  if (urgency === 'This week' || urgency === 'Within this week' || urgency === 'As soon as possible') return 'border-amber-400/40 bg-amber-400/10 text-amber-300'
   return 'border-white/15 bg-white/5 text-white/60'
 }
 
@@ -33,6 +33,7 @@ export function LeadInboxShell({
   const [busyId, setBusyId] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [signingOut, setSigningOut] = useState(false)
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({})
 
   useEffect(() => {
     setLeads(initialLeads)
@@ -73,6 +74,17 @@ export function LeadInboxShell({
     await fetch('/api/inbox/logout', { method: 'POST' }).catch(() => null)
     router.replace('/lead-inbox/login')
     router.refresh()
+  }
+
+  async function updateLead(id: string, values: Record<string, string>) {
+    setBusyId(id)
+    setNotice(null)
+    try {
+      const res = await fetch('/api/inbox/leads', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, ...values }) })
+      if (!res.ok) throw new Error('update failed')
+      setLeads((current) => current.map((lead) => lead.id === id ? { ...lead, ...values } : lead))
+    } catch { setNotice('Could not save that lead update. Try again.') }
+    finally { setBusyId(null) }
   }
 
   return (
@@ -173,7 +185,16 @@ export function LeadInboxShell({
                       <span>ZIP {lead.zip}</span>
                     </div>
                     <p className="mt-3 text-sm font-medium text-white/80">{lead.job_type}</p>
-                    {lead.message && <p className="mt-2 text-sm leading-6 text-white/50">“{lead.message}”</p>}
+                    <p className="mt-1 text-sm text-white/50">{lead.service_address ? `${lead.service_address}, ` : ''}{lead.city || 'Houston'} {lead.zip}</p>
+                    {lead.message && <p className="mt-2 text-sm leading-6 text-white/65">“{lead.message}”</p>}
+                    {lead.issue_answers && Object.entries(lead.issue_answers).filter(([, answer]) => answer).length > 0 && <ul className="mt-2 space-y-1 text-xs text-white/50">{Object.entries(lead.issue_answers).filter(([, answer]) => answer).map(([question, answer]) => <li key={question}>{question} <span className="text-white/75">{answer}</span></li>)}</ul>}
+                    {lead.additional_instructions && <p className="mt-2 text-sm text-white/55">Instructions: {lead.additional_instructions}</p>}
+                    <p className="mt-2 text-sm text-amber-200">Preferred: {lead.preferred_date || 'No date'} · {lead.preferred_window || 'No time window'} — {lead.appointment_status || 'pending'} confirmation</p>
+                    {!!lead.photo_urls?.length && <div className="mt-3 flex flex-wrap gap-2">{lead.photo_urls.map((url, index) => <a key={url} href={url} target="_blank" rel="noreferrer" className="overflow-hidden rounded-lg border border-white/15"><img src={url} alt={`Customer photo ${index + 1}`} className="h-24 w-24 object-cover" /></a>)}</div>}
+                    <div className="mt-4 grid gap-2 sm:grid-cols-[1fr_auto]">
+                      <textarea aria-label={`Internal notes for ${lead.name}`} placeholder="Private internal notes" className="min-h-16 rounded-xl border border-white/10 bg-black/20 p-3 text-sm" value={noteDrafts[lead.id] ?? lead.notes ?? ''} onChange={(event) => setNoteDrafts((drafts) => ({ ...drafts, [lead.id]: event.target.value }))} />
+                      <button type="button" disabled={busyId === lead.id} onClick={() => void updateLead(lead.id, { notes: noteDrafts[lead.id] ?? lead.notes ?? '' })} className="rounded-xl border border-white/15 px-4 py-2 text-sm hover:border-amber-400 disabled:opacity-50">Save notes</button>
+                    </div>
                     <p className="mt-3 text-xs text-white/35">
                       {when(lead.created_at)}
                       {lead.source_path ? ` · ${lead.source_path}` : ''}
@@ -193,6 +214,10 @@ export function LeadInboxShell({
                           {status}
                         </option>
                       ))}
+                    </select>
+                    <label className="mt-2 text-[11px] uppercase tracking-[.14em] text-white/35">Appointment</label>
+                    <select aria-label={`Appointment confirmation for ${lead.name}`} value={lead.appointment_status || 'pending'} disabled={busyId === lead.id} onChange={(event) => void updateLead(lead.id, { appointment_status: event.target.value })} className="min-w-36 py-2 text-sm">
+                      {['pending', 'confirmed', 'declined'].map((status) => <option key={status} value={status}>{status}</option>)}
                     </select>
                   </div>
                 </div>

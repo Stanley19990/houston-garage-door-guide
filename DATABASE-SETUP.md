@@ -23,7 +23,7 @@ homeowners submit the quote form → the lead is stored in Supabase → you see 
 ## Supabase
 
 - Project: `houston-garage-door` (ref `tjehxwvwhweqiegpaynd`, region us-east-1, Free plan)
-- Table: `public.leads` — `id, created_at, name, phone, email, zip, job_type, urgency, message, source_path, user_agent, status, notes`
+- Table: `public.leads` remains the single lead store. The original fields remain, with `city, service_address, issue_answers, additional_instructions, preferred_date, preferred_window, appointment_status, submission_key, image_paths` added for booking requests.
 - `status` values: `new | contacted | quoted | sold | spam`
 - RLS is enabled and `anon`/`authenticated` have no access; only the server-side service_role key can read/write.
 
@@ -40,7 +40,7 @@ Never expose the service_role key in client code. `.env.local` is git-ignored.
 
 ## Routes
 
-- Public quote page: `/get-quotes` (form posts to `/api/leads`)
+- Public booking page: `/get-quotes` (guided wizard posts multipart data to `/api/leads`)
 - Inbox: `/lead-inbox` → redirects to `/lead-inbox/login` until you sign in
 - CSV export: `/api/inbox/export` (requires inbox cookie)
 
@@ -48,7 +48,10 @@ Never expose the service_role key in client code. `.env.local` is git-ignored.
 
 1. Push the project to GitHub (or use v0 → Deploy).
 2. Import into Vercel, add the 4 env vars above (Production + Preview).
-3. Deploy. Then test a real submission on `/get-quotes` and confirm it appears in `/lead-inbox`.
+3. `supabase/schema.sql` is an idempotent upgrade script and has been applied to the linked project. It creates a private `lead-photos` bucket; uploads are limited to JPG, PNG, and WebP, with signed inbox links that expire after an hour.
+4. Deploy the app. Submit a real request on `/get-quotes` and confirm it appears in `/lead-inbox`. Preferred dates and windows are requests only; the operator must confirm them.
+
+The booking request key has a unique database index, so retries after a network failure return the existing lead reference instead of creating a duplicate. The wizard saves only non-contact draft fields in the browser session; contact details and photos are not stored in browser draft storage.
 
 ## Optional next steps
 

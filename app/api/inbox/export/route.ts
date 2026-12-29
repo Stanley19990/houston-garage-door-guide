@@ -16,7 +16,7 @@ export async function GET() {
 
   const { data, error } = await supabaseAdmin()
     .from('leads')
-    .select('created_at, name, phone, email, zip, job_type, urgency, status, source_path, message')
+    .select('created_at, name, phone, email, zip, city, service_address, job_type, urgency, status, appointment_status, preferred_date, preferred_window, source_path, message, issue_answers, additional_instructions, notes')
     .order('created_at', { ascending: false })
     .limit(5000)
 
@@ -25,10 +25,10 @@ export async function GET() {
     return NextResponse.json({ ok: false, error: 'Export failed.' }, { status: 500 })
   }
 
-  const columns = ['created_at', 'name', 'phone', 'email', 'zip', 'job_type', 'urgency', 'status', 'source_path', 'message']
+  const columns = ['created_at', 'name', 'phone', 'email', 'zip', 'city', 'service_address', 'job_type', 'urgency', 'status', 'appointment_status', 'preferred_date', 'preferred_window', 'source_path', 'message', 'issue_answers', 'additional_instructions', 'notes']
   const rows = [
     columns.join(','),
-    ...(data ?? []).map((row) => columns.map((column) => csvCell((row as Record<string, unknown>)[column])).join(',')),
+    ...(data ?? []).map((row) => columns.map((column) => { const value = (row as Record<string, unknown>)[column]; return csvCell(typeof value === 'object' && value !== null ? JSON.stringify(value) : value) }).join(',')),
   ]
 
   return new NextResponse(rows.join('\n'), {

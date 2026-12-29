@@ -22,12 +22,20 @@ export default async function LeadInboxPage() {
   try {
     const { data, error } = await supabaseAdmin()
       .from('leads')
-      .select('id, created_at, name, phone, email, zip, job_type, urgency, message, source_path, status')
+      .select('id, created_at, name, phone, email, zip, city, service_address, job_type, urgency, message, issue_answers, additional_instructions, preferred_date, preferred_window, appointment_status, image_paths, source_path, status, notes')
       .order('created_at', { ascending: false })
       .limit(500)
 
     if (error) loadError = error.message
-    else leads = (data ?? []) as Lead[]
+    else {
+      leads = (data ?? []) as Lead[]
+      for (const lead of leads) {
+        const paths = lead.image_paths ?? []
+        if (!paths.length) continue
+        const { data: signed } = await supabaseAdmin().storage.from('lead-photos').createSignedUrls(paths, 3600)
+        lead.photo_urls = (signed ?? []).flatMap((item) => item.signedUrl ? [item.signedUrl] : [])
+      }
+    }
   } catch (error) {
     loadError = error instanceof Error ? error.message : 'Could not load leads.'
   }
