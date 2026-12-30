@@ -33,7 +33,27 @@ export async function GET() {
     console.error('contractor list failed:', queryError.message)
     return error('Contractor management is not available until the multi-contractor migration is applied.', 503)
   }
-  return NextResponse.json({ ok: true, contractors: data ?? [] })
+  const { data: assignments, error: assignmentError } = await supabaseAdmin()
+    .from('lead_assignments').select('contractor_id, status, leads(status)').limit(10000)
+  if (assignmentError) return error('Contractor performance data is not available.', 503)
+  const performance = new Map<string, { total: number; pending: number; accepted: number; rejected: number; expired: number; completed: number }>()
+  for (const assignment of assignments ?? []) {
+    const stats = performance.get(assignment.contractor_id) ?? { total: 0, pending: 0, accepted: 0, rejected: 0, expired: 0, completed: 0 }
+    stats.total += 1
+    if (['pending_notification', 'notified', 'acknowledged'].includes(assignment.status)) stats.pending += 1
+    if (assignment.status === 'accepted') stats.accepted += 1
+    if (assignment.status === 'rejected') stats.rejected += 1
+    if (assignment.status === 'expired') stats.expired += 1
+    const lead = Array.isArray(assignment.leads) ? assignment.leads[0] : assignment.leads
+    if (assignment.status === 'accepted' && lead?.status === 'completed') stats.completed += 1
+    performance.set(assignment.contractor_id, stats)
+  }
+  const contractors = (data ?? []).map((contractor) => {
+    const stats = performance.get(contractor.id) ?? { total: 0, pending: 0, accepted: 0, rejected: 0, expired: 0, completed: 0 }
+    const resolved = stats.accepted + stats.rejected + stats.expired
+    return { ...contractor, performance: { ...stats, acceptance_rate_percent: resolved ? Math.round(stats.accepted * 100 / resolved) : null } }
+  })
+  return NextResponse.json({ ok: true, contractors })
 }
 
 export async function POST(request: Request) {
