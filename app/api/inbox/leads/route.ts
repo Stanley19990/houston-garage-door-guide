@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { isInboxAuthed } from '@/lib/inbox-auth'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 
-const STATUSES = ['new', 'contacted', 'quoted', 'sold', 'spam'] as const
+const STATUSES = ['new', 'contacted', 'quoted', 'sold', 'spam', 'qualifying', 'qualified', 'unassigned', 'assigned', 'in_progress', 'scheduled', 'serviced', 'completed', 'lost', 'cancelled', 'unqualified'] as const
 
 export async function PATCH(request: Request) {
   if (!(await isInboxAuthed())) {
@@ -19,13 +19,25 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ ok: false, error: 'Invalid update.' }, { status: 400 })
   }
 
-  const update: Record<string, string> = {}
-  if (status) update.status = status
-  if (appointmentStatus) update.appointment_status = appointmentStatus
-  if (notes !== undefined) update.notes = notes
-  if (!Object.keys(update).length) return NextResponse.json({ ok: false, error: 'Nothing to update.' }, { status: 400 })
-  const { error } = await supabaseAdmin().from('leads').update(update).eq('id', id)
+  const updateNotes = typeof body?.notes === 'string'
+  if (!status && !appointmentStatus && !updateNotes) return NextResponse.json({ ok: false, error: 'Nothing to update.' }, { status: 400 })
+  const { error } = await supabaseAdmin().rpc('update_lead_operations', {
+    p_lead_id: id,
+    p_status: status || null,
+    p_appointment_status: appointmentStatus ?? null,
+    p_notes: notes ?? null,
+    p_update_notes: updateNotes,
+  })
   if (error) {
+    const legacyStatuses = ['new', 'contacted', 'quoted', 'sold', 'spam']
+    if ((error.code === '42883' || error.message.includes('update_lead_operations')) && (!status || legacyStatuses.includes(status))) {
+      const legacyUpdate: Record<string, string | null> = {}
+      if (status) legacyUpdate.status = status
+      if (appointmentStatus) legacyUpdate.appointment_status = appointmentStatus
+      if (updateNotes) legacyUpdate.notes = notes ?? null
+      const { error: legacyError } = await supabaseAdmin().from('leads').update(legacyUpdate).eq('id', id)
+      if (!legacyError) return NextResponse.json({ ok: true })
+    }
     console.error('lead status update failed:', error.message)
     return NextResponse.json({ ok: false, error: 'Update failed.' }, { status: 500 })
   }

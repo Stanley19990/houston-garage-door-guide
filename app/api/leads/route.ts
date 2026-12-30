@@ -83,6 +83,7 @@ export async function POST(request: Request) {
     const preferredWindow = field(body, 'preferred_window')
     const sourcePath = field(body, 'source_path').slice(0, 300)
     const submissionKey = field(body, 'submission_key') || (isMultipart ? '' : randomUUID())
+    const shareConsent = field(body, 'share_consent') === 'true'
     const userAgent = (request.headers.get('user-agent') ?? '').slice(0, 400)
 
     let issueAnswers: Record<string, string> = {}
@@ -95,6 +96,7 @@ export async function POST(request: Request) {
     if (phone.replace(/\D/g, '').length < 10) return bad('Please enter a valid phone number.')
     if ((isMultipart && !email) || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) return bad('Please enter a valid email address.')
     if (!/^7\d{4}$/.test(zip)) return bad('Please enter a valid Houston-area ZIP code.')
+    if (isMultipart && !shareConsent) return bad('Please agree to share your request with a service provider assigned to handle it.')
     if (!(CITIES as readonly string[]).includes(city)) return bad('Please choose a supported Houston-area city.')
     if (address.length < 5) return bad('Please enter the service address.')
     if (!jobType || (isMultipart && !(SERVICES as readonly string[]).includes(jobType))) return bad('Please choose the service you need.')
@@ -118,7 +120,11 @@ export async function POST(request: Request) {
       console.error('lead idempotency check failed:', duplicateError.message)
       return bad('The request form needs a database update before it can accept bookings. Please try again later.', 503)
     }
-    if (duplicate) return NextResponse.json({ ok: true, reference: `HGD-${duplicate.id.slice(0, 8).toUpperCase()}` })
+    if (duplicate) {
+      const { error } = await admin.rpc('process_new_lead', { p_lead_id: duplicate.id })
+      if (error) console.error('existing lead qualification retry failed:', error.message)
+      return NextResponse.json({ ok: true, reference: `HGD-${duplicate.id.slice(0, 8).toUpperCase()}` })
+    }
 
     const newId = randomUUID()
     const imagePaths: string[] = []
@@ -156,6 +162,8 @@ export async function POST(request: Request) {
       appointment_status: 'pending',
       submission_key: submissionKey,
       image_paths: imagePaths,
+      sharing_consent_at: shareConsent ? new Date().toISOString() : null,
+      sharing_consent_version: shareConsent ? 'lead-sharing-v1' : null,
       source_path: sourcePath || null,
       user_agent: userAgent || null,
     }).select('id').single()
@@ -169,6 +177,9 @@ export async function POST(request: Request) {
       console.error('lead insert failed:', error.message)
       return bad('We could not save your service request. Please try again.', 500)
     }
+
+    const { error: processingError } = await admin.rpc('process_new_lead', { p_lead_id: data.id })
+    if (processingError) console.error('new lead qualification and assignment deferred:', processingError.message)
 
     return NextResponse.json({ ok: true, reference: `HGD-${data.id.slice(0, 8).toUpperCase()}` })
   } catch (error) {

@@ -1,7 +1,11 @@
 import crypto from 'node:crypto'
 import { cookies } from 'next/headers'
+import { supabaseAuth } from '@/lib/supabase-auth'
+import { supabaseAdmin } from '@/lib/supabase-admin'
 
 export const INBOX_COOKIE = 'hgd_inbox'
+export const ADMIN_ACCESS_COOKIE = 'hgd_admin_access'
+export const ADMIN_REFRESH_COOKIE = 'hgd_admin_refresh'
 export const INBOX_COOKIE_MAX_AGE = 60 * 60 * 12 // 12 hours
 
 function secret(): string {
@@ -33,7 +37,15 @@ export function verifyInboxToken(value: string | undefined): boolean {
 /** True when the current request carries a valid, unexpired inbox cookie. */
 export async function isInboxAuthed(): Promise<boolean> {
   const store = await cookies()
-  return verifyInboxToken(store.get(INBOX_COOKIE)?.value)
+  if (verifyInboxToken(store.get(INBOX_COOKIE)?.value)) return true
+  const accessToken = store.get(ADMIN_ACCESS_COOKIE)?.value
+  if (!accessToken) return false
+  try {
+    const { data: { user }, error } = await supabaseAuth().auth.getUser(accessToken)
+    if (error || !user) return false
+    const { data, error: membershipError } = await supabaseAdmin().from('admin_users').select('status').eq('auth_user_id', user.id).maybeSingle()
+    return !membershipError && data?.status === 'active'
+  } catch { return false }
 }
 
 /** Constant-time-ish password comparison (hash both sides so lengths do not leak). */

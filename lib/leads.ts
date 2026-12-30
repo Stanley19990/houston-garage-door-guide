@@ -1,4 +1,4 @@
-export type LeadStatus = 'new' | 'contacted' | 'quoted' | 'sold' | 'spam'
+export type LeadStatus = 'new' | 'contacted' | 'quoted' | 'sold' | 'spam' | 'qualifying' | 'qualified' | 'unassigned' | 'assigned' | 'in_progress' | 'scheduled' | 'serviced' | 'completed' | 'lost' | 'cancelled' | 'unqualified'
 
 export interface Lead {
   id: string
@@ -17,6 +17,21 @@ export interface Lead {
   preferred_date: string | null
   preferred_window: string | null
   appointment_status: 'pending' | 'confirmed' | 'declined'
+  qualification_status?: 'pending' | 'qualified' | 'unqualified' | 'duplicate' | 'spam'
+  qualification_reason?: string | null
+  duplicate_of?: string | null
+  lead_assignments?: {
+    id: string
+    contractor_id: string
+    assignment_sequence: number
+    status: string
+    agreed_price_cents?: number
+    agreed_currency?: string
+    billing_trigger?: 'accepted_qualified_lead' | 'qualified_lead_delivered'
+    expires_at: string | null
+    contractors: { company_name: string }[] | null
+  }[]
+  activity?: { id: string; activity_type: string; description: string; created_at: string }[]
   image_paths: string[]
   photo_urls?: string[]
   source_path: string | null

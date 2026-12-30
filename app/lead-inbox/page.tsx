@@ -18,17 +18,47 @@ export default async function LeadInboxPage() {
 
   let leads: Lead[] = []
   let loadError: string | null = null
+  let hasExtendedSchema = true
 
   try {
     const { data, error } = await supabaseAdmin()
       .from('leads')
-      .select('id, created_at, name, phone, email, zip, city, service_address, job_type, urgency, message, issue_answers, additional_instructions, preferred_date, preferred_window, appointment_status, image_paths, source_path, status, notes')
+      .select('id, created_at, name, phone, email, zip, city, service_address, job_type, urgency, message, issue_answers, additional_instructions, preferred_date, preferred_window, appointment_status, qualification_status, qualification_reason, duplicate_of, lead_assignments(id, contractor_id, assignment_sequence, status, agreed_price_cents, agreed_currency, billing_trigger, expires_at, contractors(company_name)), image_paths, source_path, status, notes')
       .order('created_at', { ascending: false })
       .limit(500)
 
-    if (error) loadError = error.message
-    else {
-      leads = (data ?? []) as Lead[]
+    let rows: unknown = data
+    if (error) {
+      hasExtendedSchema = false
+      const fallback = await supabaseAdmin().from('leads')
+        .select('id, created_at, name, phone, email, zip, city, service_address, job_type, urgency, message, issue_answers, additional_instructions, preferred_date, preferred_window, appointment_status, image_paths, source_path, status, notes')
+        .order('created_at', { ascending: false }).limit(500)
+      if (fallback.error) loadError = fallback.error.message
+      else {
+        rows = fallback.data
+        loadError = 'Multi-contractor migration is not applied. Existing leads are shown; assignment, pricing, and activity controls need the migration.'
+      }
+    }
+    if (rows) {
+      leads = rows as Lead[]
+      if (hasExtendedSchema && leads.length) {
+        const { data: activities, error: activityError } = await supabaseAdmin()
+          .from('lead_activity')
+          .select('id, lead_id, activity_type, description, created_at')
+          .in('lead_id', leads.map((lead) => lead.id))
+          .order('created_at', { ascending: false })
+          .limit(2000)
+        if (activityError) loadError = 'Lead activity history could not be loaded.'
+        else {
+          const byLead = new Map<string, NonNullable<Lead['activity']>>()
+          for (const activity of activities ?? []) {
+            const list = byLead.get(activity.lead_id) ?? []
+            list.push(activity)
+            byLead.set(activity.lead_id, list)
+          }
+          for (const lead of leads) lead.activity = byLead.get(lead.id) ?? []
+        }
+      }
       for (const lead of leads) {
         const paths = lead.image_paths ?? []
         if (!paths.length) continue

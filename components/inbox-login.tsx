@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, type FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { ArrowLeft, LockKeyhole } from 'lucide-react'
@@ -8,19 +8,20 @@ import { ArrowLeft, LockKeyhole } from 'lucide-react'
 export function InboxLogin() {
   const router = useRouter()
   const [password, setPassword] = useState('')
+  const [email, setEmail] = useState('')
   const [error, setError] = useState('')
   const [sending, setSending] = useState(false)
 
-  async function submit(e: React.FormEvent) {
+  async function submit(e: FormEvent) {
     e.preventDefault()
     setError('')
-    if (!password) return setError('Enter the inbox password.')
+    if (!password) return setError('Enter your password.')
     setSending(true)
     try {
       const res = await fetch('/api/inbox/login', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ password }),
+        body: JSON.stringify({ email, password }),
       })
       const json = await res.json().catch(() => ({}))
       if (!res.ok || !json.ok) {
@@ -46,13 +47,13 @@ export function InboxLogin() {
           <p className="kicker mt-6">Private area</p>
           <h1 className="mt-2 text-3xl font-semibold tracking-tight">Lead inbox</h1>
           <p className="mt-3 text-sm leading-6 text-white/55">
-            Enter the inbox password to see quote requests submitted through the guide.
+            Sign in with your individual administrator account. The shared inbox password remains available for recovery.
           </p>
 
           <form onSubmit={submit} className="mt-6">
-            <label className="text-sm text-white/65" htmlFor="inbox-password">
-              Inbox password
-            </label>
+            <label className="text-sm text-white/65" htmlFor="inbox-email">Administrator email</label>
+            <input id="inbox-email" type="email" autoComplete="username" className="mt-2" placeholder="admin@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+            <label className="mt-4 block text-sm text-white/65" htmlFor="inbox-password">{email ? 'Account password' : 'Shared recovery password'}</label>
             <input
               id="inbox-password"
               type="password"
@@ -72,7 +73,7 @@ export function InboxLogin() {
               disabled={sending}
               className="mt-5 w-full rounded-xl bg-[#ff9a21] px-5 py-3 font-semibold text-black transition hover:bg-[#ffb347] disabled:opacity-60"
             >
-              {sending ? 'Checking…' : 'Unlock inbox'}
+              {sending ? 'Signing in...' : 'Sign in'}
             </button>
           </form>
         </div>
