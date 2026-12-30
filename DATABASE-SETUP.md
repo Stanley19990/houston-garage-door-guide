@@ -39,13 +39,15 @@ homeowners submit the quote form → the lead is stored in Supabase → you see 
 
 `supabase/migrations/20261229000100_multi_contractor_foundation.sql` is an additive migration. It adds contractor profiles, users, services, ZIP coverage, lead qualification fields, exclusive lead assignment history, append-oriented activity, notification logs, contractor pricing, ledger, invoices and line items, disputes, call records, and configurable routing settings. It also adds server-only assignment and qualification RPCs with row locking and a unique active-assignment constraint.
 
+`supabase/migrations/20261230000100_email_only_lead_routing.sql` adds the active email lead handoff queue. Apply this after the multi-contractor migration. Add one or more **team** recipient addresses in `/lead-inbox` to receive newly submitted leads. Add contractor addresses as **manual forwarding** recipients; these only receive a lead when an operator queues a forward, and the homeowner's stored sharing consent is required. Recipient deactivation preserves past email job history.
+
 The migration is **not applied to production** and has not been syntax-checked against a local PostgreSQL instance; Docker/PostgreSQL tooling is not installed in this workspace. Review and validate it against a disposable Supabase development project before applying it anywhere. Applying it to the linked production project requires an explicit deployment decision. No contractor records or prices are seeded.
 
 After the migration is validated and applied to the intended environment, qualified, consented leads can be matched by active status, service, ZIP coverage, configured priority, and available capacity. If no contractor is eligible, the lead remains stored and receives an unassigned activity record. Existing JSON lead callers remain accepted; without recorded sharing consent, their leads stay pending and are not eligible for assignment.
 
-No email/SMS provider or durable notification worker is configured. Assignment records begin in `pending_notification`; the application must not represent that state as a sent message. The inbox shows queue history and permits manual requeue, but requeueing does not send without a worker. `ASSIGNMENT_CRON_SECRET` protects `/api/cron/assignments`; configure an external scheduler after applying the migration to expire unanswered or declined offers, try the next eligible company, and mark invoices overdue. Contractor portal access uses Supabase Auth identities and server-side membership scoping; private tables remain inaccessible to anon/authenticated clients.
+The active lead email worker uses Resend. Set `RESEND_API_KEY` to a sending-scoped API key, `LEAD_EMAIL_FROM` to an address on a verified Resend domain, and `NOTIFICATION_CRON_SECRET` to a random secret. Schedule an authenticated GET to `/api/cron/notifications` (header `Authorization: Bearer <secret>`) to send queued jobs. Until all three are configured, jobs remain queued and the inbox shows Resend setup needed. Use an external scheduler at a short interval and monitor failed jobs in Email routing. The older contractor assignment queue remains inactive for the current business workflow. `ASSIGNMENT_CRON_SECRET` is only for future assignment processing.
 
-The operator inbox supports contractor profiles, routing, pricing, lead follow-up, notifications, portal access, disputes, and billing. Contractor users sign in at `/contractor/login`; accounts are linked to one company and the server scopes their lead, photo, invoice, and ledger access to that company. Owners, managers, and staff each get individual sign-in credentials and see the company dashboard. Contractors can respond to assignments, update job status, add company notes, view billing history, and file lead disputes. Admins can review disputes and issue ledger credits, draft invoices from ledger entries, issue invoices, and record offline payments. Both admin and company invoice pages can print or save the actual invoice view as a PDF through the browser. No invoice email, payment collection, or provider delivery is performed.
+The operator inbox's active workflow is email recipient management, manual consent-checked contractor forwarding, and lead status/notes. Existing contractor profiles, portal access, pricing, assignment, disputes, and billing remain under the collapsed future-integration section and are not part of current lead delivery.
 
 After a contractor marks a lead serviced or completed, an operator may create a one-time homeowner confirmation link from the lead card. The token is stored only as a hash, expires after 30 days, and can be used once to confirm completion or open a completion dispute. The link is not sent automatically; copy and share it through an approved contact channel.
 
@@ -72,7 +74,7 @@ Never expose the service_role key in client code. `.env.local` is git-ignored.
 ## Deploy
 
 1. Push the project to GitHub (or use v0 → Deploy).
-2. Import into Vercel and set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `LEAD_INBOX_PASSWORD`, and `LEAD_INBOX_SECRET`. Add `ASSIGNMENT_CRON_SECRET` when scheduling the assignment expiry route.
+2. Import into Vercel and set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `LEAD_INBOX_PASSWORD`, and `LEAD_INBOX_SECRET`. To deliver email, create a Resend account, verify a sender domain, then set `RESEND_API_KEY`, `LEAD_EMAIL_FROM`, and `NOTIFICATION_CRON_SECRET` and schedule `/api/cron/notifications`.
 3. `supabase/schema.sql` is an idempotent upgrade script and has been applied to the linked project. It creates a private `lead-photos` bucket; uploads are limited to JPG, PNG, and WebP, with signed inbox links that expire after an hour.
 4. Deploy the app. Submit a real request on `/get-quotes` and confirm it appears in `/lead-inbox`. Preferred dates and windows are requests only; the operator must confirm them.
 
@@ -81,7 +83,7 @@ The booking request key has a unique database index, so retries after a network 
 ## Work still required before multi-contractor production use
 
 - Validate and apply the migration in a development Supabase project, then obtain a separate explicit production migration decision.
-- Add durable notification processing, select and configure providers, and protect/retry scheduled work. No outbound message is currently sent.
+- Create and verify the Resend account, apply both database migrations, configure the sender and cron secret, and verify a test lead reaches the team inbox before relying on email delivery.
 - Configure Supabase Auth for the production project and test account creation, account disable, password changes, and company isolation with disposable records.
 - Add generated invoice PDF files and real invoice/payment providers. Current invoice views use browser print/save; payment records represent offline payments only.
 - Add automated integration tests using disposable data. No production lead, contractor, invoice, or payment was created for this work.

@@ -123,6 +123,8 @@ export async function POST(request: Request) {
     if (duplicate) {
       const { error } = await admin.rpc('process_new_lead', { p_lead_id: duplicate.id })
       if (error) console.error('existing lead qualification retry failed:', error.message)
+      const { error: emailQueueError } = await admin.rpc('queue_new_lead_emails', { p_lead_id: duplicate.id })
+      if (emailQueueError) console.error('existing lead email queue failed:', emailQueueError.message)
       return NextResponse.json({ ok: true, reference: `HGD-${duplicate.id.slice(0, 8).toUpperCase()}` })
     }
 
@@ -172,7 +174,11 @@ export async function POST(request: Request) {
       if (imagePaths.length) await admin.storage.from(BUCKET).remove(imagePaths)
       if (error.code === '23505') {
         const { data: existing } = await admin.from('leads').select('id').eq('submission_key', submissionKey).maybeSingle()
-        if (existing) return NextResponse.json({ ok: true, reference: `HGD-${existing.id.slice(0, 8).toUpperCase()}` })
+        if (existing) {
+          const { error: emailQueueError } = await admin.rpc('queue_new_lead_emails', { p_lead_id: existing.id })
+          if (emailQueueError) console.error('raced lead email queue failed:', emailQueueError.message)
+          return NextResponse.json({ ok: true, reference: `HGD-${existing.id.slice(0, 8).toUpperCase()}` })
+        }
       }
       console.error('lead insert failed:', error.message)
       return bad('We could not save your service request. Please try again.', 500)
@@ -180,6 +186,8 @@ export async function POST(request: Request) {
 
     const { error: processingError } = await admin.rpc('process_new_lead', { p_lead_id: data.id })
     if (processingError) console.error('new lead qualification and assignment deferred:', processingError.message)
+    const { error: emailQueueError } = await admin.rpc('queue_new_lead_emails', { p_lead_id: data.id })
+    if (emailQueueError) console.error('new lead email queue failed:', emailQueueError.message)
 
     return NextResponse.json({ ok: true, reference: `HGD-${data.id.slice(0, 8).toUpperCase()}` })
   } catch (error) {

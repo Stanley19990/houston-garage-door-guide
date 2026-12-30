@@ -4,7 +4,9 @@ A Next.js guide to Houston garage door costs, homeowner safety, a planning estim
 
 ## What the request form does
 
-Submissions are stored in the project’s Supabase `public.leads` table and appear in `/lead-inbox` after password login. The booking form records explicit consent before a request can be considered for contractor matching. The multi-contractor migration has not been applied to production. No contractors or notification providers are configured, so no assignment or notification is currently guaranteed.
+Submissions are stored in the project’s Supabase `public.leads` table and appear in `/lead-inbox`. In the current operating mode, the team manages email recipients in the dashboard and manually forwards consented leads to contractor email addresses. New leads are queued for active team recipients. Email delivery uses Resend and remains disabled until `RESEND_API_KEY`, `LEAD_EMAIL_FROM`, and the email routing migration are configured. Queueing a message is not proof of delivery. Contractor portals and automated routing are retained for future integration.
+
+Admin sign-in: open `/lead-inbox/login`. Once signed in, use **Administrator accounts** to add individual admin logins. The legacy shared password can still be used when `LEAD_INBOX_PASSWORD` is configured.
 
 ## Setup
 

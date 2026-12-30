@@ -12,6 +12,7 @@ import { ContractorAccessManager } from '@/components/contractor-access-manager'
 import { BillingDashboard } from '@/components/billing-dashboard'
 import { AdminAccessManager } from '@/components/admin-access-manager'
 import { HomeownerConfirmationLink } from '@/components/homeowner-confirmation-link'
+import { LeadEmailRouting } from '@/components/lead-email-routing'
 import type { Lead, LeadStatus } from '@/lib/leads'
 
 const STATUSES: LeadStatus[] = ['new', 'qualifying', 'qualified', 'unassigned', 'assigned', 'contacted', 'in_progress', 'scheduled', 'serviced', 'completed', 'quoted', 'sold', 'lost', 'cancelled', 'unqualified', 'spam']
@@ -51,23 +52,14 @@ export function LeadInboxShell({
   const [notice, setNotice] = useState<string | null>(null)
   const [signingOut, setSigningOut] = useState(false)
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({})
-  const [contractors, setContractors] = useState<ContractorOption[]>([])
   const [assignmentChoices, setAssignmentChoices] = useState<Record<string, string>>({})
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
+  const [futureOpen, setFutureOpen] = useState(false)
 
   useEffect(() => {
     setLeads(initialLeads)
   }, [initialLeads])
-
-  useEffect(() => {
-    let active = true
-    void fetch('/api/inbox/contractors').then(async (response) => {
-      if (!response.ok) return null
-      return response.json()
-    }).then((result) => { if (active && result?.ok) setContractors(result.contractors ?? []) }).catch(() => null)
-    return () => { active = false }
-  }, [])
 
   const stats = useMemo(
     () => ({
@@ -89,12 +81,9 @@ export function LeadInboxShell({
       return matchesQuery && (statusFilter === 'all' || lead.status === statusFilter)
     })
   }, [leads, search, statusFilter])
-  const followUps = useMemo(() => leads.filter((lead) => {
-    const active = lead.lead_assignments?.find((assignment) => ['pending_notification', 'notified', 'acknowledged', 'accepted'].includes(assignment.status))
-    const overdue = active?.expires_at && new Date(active.expires_at).getTime() < Date.now() && ['pending_notification', 'notified', 'acknowledged'].includes(active.status)
-    const noMatch = lead.qualification_status === 'qualified' && !active
-    return lead.urgency === 'Emergency' || overdue || noMatch
-  }).sort((a, b) => Number(b.urgency === 'Emergency') - Number(a.urgency === 'Emergency') || new Date(a.created_at).getTime() - new Date(b.created_at).getTime()).slice(0, 8), [leads])
+  const followUps = useMemo(() => leads.filter((lead) => lead.urgency === 'Emergency' || lead.status === 'new')
+    .sort((a, b) => Number(b.urgency === 'Emergency') - Number(a.urgency === 'Emergency') || new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+    .slice(0, 8), [leads])
 
   async function updateStatus(id: string, status: LeadStatus) {
     const previous = leads
@@ -175,7 +164,7 @@ export function LeadInboxShell({
             <p className="kicker mt-6">Operations</p>
             <h1 className="mt-2 text-4xl font-semibold tracking-tight">Lead inbox</h1>
             <p className="mt-2 text-sm text-white/50">Quote requests submitted through Houston Garage Door Guide.</p>
-            <Link href="/contractor/login" className="mt-3 inline-flex text-xs text-amber-200 hover:underline">Open contractor portal sign-in</Link>
+            <p className="mt-3 text-xs text-emerald-200/80">Lead collection and email handoff</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -205,13 +194,9 @@ export function LeadInboxShell({
         <div className="mt-8 grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
           {[
             ['Total leads', stats.total],
-            ['New', stats.fresh],
-            ['Qualified', stats.qualified],
-            ['Unassigned', stats.unassigned],
-            ['Awaiting response', stats.awaiting],
-            ['Emergency', stats.emergency],
-            ['Accepted', stats.accepted],
-            ['Sold', stats.sold],
+            ['New requests', stats.fresh],
+            ['Urgent requests', stats.emergency],
+            ['Contacted', leads.filter((lead) => ['contacted', 'quoted', 'sold'].includes(lead.status)).length],
           ].map(([label, value]) => (
             <div key={label} className="glass rounded-2xl p-4">
               <p className="text-xs uppercase tracking-[.14em] text-white/40">{label}</p>
@@ -221,20 +206,28 @@ export function LeadInboxShell({
         </div>
 
         <nav aria-label="Operations dashboard sections" className="mt-4 flex flex-wrap gap-2 text-xs">
-          {[["Lead queue", '#lead-queue'], ['Contractors', '#contractors'], ['Admin access', '#admin-access'], ['Contractor access', '#contractor-access'], ['Pricing', '#pricing'], ['Billing', '#billing'], ['Notifications', '#notifications']].map(([label, href]) => <a key={href} href={href} className="rounded-lg border border-white/12 px-3 py-2 text-white/65 hover:border-amber-300/40 hover:text-amber-100">{label}</a>)}
+          <a href="#email-routing" className="rounded-lg border border-white/12 px-3 py-2 text-white/65 hover:border-amber-300/40 hover:text-amber-100">Email routing</a>
+          <a href="#lead-queue" className="rounded-lg border border-white/12 px-3 py-2 text-white/65 hover:border-amber-300/40 hover:text-amber-100">Lead queue</a>
+          <a href="#admin-access" className="rounded-lg border border-white/12 px-3 py-2 text-white/65 hover:border-amber-300/40 hover:text-amber-100">Administrator accounts</a>
         </nav>
 
+        <LeadEmailRouting leads={leads} />
+        <div id="admin-access" className="scroll-mt-4"><AdminAccessManager /></div>
+
         <section className="glass mt-4 rounded-2xl p-4" aria-labelledby="follow-up-title">
-          <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 id="follow-up-title" className="font-semibold">Priority follow-up</h2><p className="text-xs text-white/40">Emergency requests, expired response targets, and qualified leads without an active assignment</p></div>
-          {followUps.length ? <div className="mt-3 grid gap-2 sm:grid-cols-2">{followUps.map((lead) => { const overdue = lead.lead_assignments?.some((assignment) => ['pending_notification', 'notified', 'acknowledged'].includes(assignment.status) && assignment.expires_at && new Date(assignment.expires_at).getTime() < Date.now()); return <a key={lead.id} href={`#lead-${lead.id}`} className="flex items-center justify-between gap-3 rounded-xl border border-white/10 px-3 py-2 text-sm hover:border-amber-300/30"><span className="truncate">{lead.name} · {lead.job_type} · ZIP {lead.zip}</span><span className="shrink-0 text-xs text-amber-200">{lead.urgency === 'Emergency' ? 'Emergency' : overdue ? 'Overdue' : 'Unassigned'}</span></a> })}</div> : <p className="mt-3 text-sm text-white/45">No urgent follow-ups in the loaded leads.</p>}
+          <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 id="follow-up-title" className="font-semibold">Priority follow-up</h2><p className="text-xs text-white/40">Emergency requests and the newest leads to review</p></div>
+          {followUps.length ? <div className="mt-3 grid gap-2 sm:grid-cols-2">{followUps.map((lead) => <a key={lead.id} href={`#lead-${lead.id}`} className="flex items-center justify-between gap-3 rounded-xl border border-white/10 px-3 py-2 text-sm hover:border-amber-300/30"><span className="truncate">{lead.name} | {lead.job_type} | ZIP {lead.zip}</span><span className="shrink-0 text-xs text-amber-200">{lead.urgency === 'Emergency' ? 'Emergency' : 'New'}</span></a>)}</div> : <p className="mt-3 text-sm text-white/45">No urgent or new leads to review.</p>}
         </section>
 
-        <div id="contractors"><ContractorManager /></div>
-        <div id="admin-access"><AdminAccessManager /></div>
-        <div id="contractor-access"><ContractorAccessManager /></div>
-        <div id="pricing"><ContractorPricingManager /></div>
-        <div id="billing"><BillingDashboard /></div>
-        <div id="notifications"><NotificationQueue /></div>
+        <details onToggle={(event) => setFutureOpen(event.currentTarget.open)} className="mt-8 rounded-2xl border border-white/10 bg-white/[.02] p-4">
+          <summary className="cursor-pointer text-sm font-medium text-white/60">Future contractor integrations (inactive)</summary>
+          <p className="mt-2 text-xs text-white/40">Contractor profiles, assignment, pricing, billing, and portal tools are retained here for a later integration. The current workflow is email lead handoff.</p>
+          {futureOpen && <><div id="contractors" className="mt-4"><ContractorManager /></div><div id="contractor-access"><ContractorAccessManager /></div><div id="pricing"><ContractorPricingManager /></div><div id="billing"><BillingDashboard /></div><div id="notifications"><NotificationQueue /></div></>}
+          <div id="contractor-access"><ContractorAccessManager /></div>
+          <div id="pricing"><ContractorPricingManager /></div>
+          <div id="billing"><BillingDashboard /></div>
+          <div id="notifications"><NotificationQueue /></div>
+        </details>
 
         {loadError && (
           <div role="alert" className="mt-6 rounded-2xl border border-red-400/30 bg-red-400/[.08] p-4 text-sm leading-6 text-red-200">
@@ -285,8 +278,7 @@ export function LeadInboxShell({
                       <span>ZIP {lead.zip}</span>
                     </div>
                     <p className="mt-3 text-sm font-medium text-white/80">{lead.job_type}</p>
-                    {lead.qualification_status && <p className="mt-2 text-xs text-white/50">Qualification: <span className="text-white/75">{lead.qualification_status}</span>{lead.qualification_reason ? ` · ${lead.qualification_reason}` : ''}</p>}
-                    {!!lead.lead_assignments?.length && <div className="mt-2 space-y-2 text-xs text-white/55">{lead.lead_assignments.map((assignment) => <div key={assignment.id}><p>Assignment {assignment.assignment_sequence}: {assignment.contractors?.[0]?.company_name || 'Contractor'} · {assignment.status}{assignment.agreed_price_cents !== undefined && assignment.agreed_currency && assignment.billing_trigger ? ` · agreed rate ${(assignment.agreed_price_cents / 100).toLocaleString('en-US', { style: 'currency', currency: assignment.agreed_currency })} (${assignment.billing_trigger.replaceAll('_', ' ')})` : ''}{assignment.expires_at ? ` · response target ${when(assignment.expires_at)}` : ''}</p>{['pending_notification', 'notified', 'acknowledged'].includes(assignment.status) && <div className="mt-1 flex flex-wrap gap-2"><span className="self-center text-white/40">Record a response confirmed by phone or another operator channel:</span><button type="button" disabled={busyId === assignment.id} onClick={() => void recordContractorResponse(assignment.id, 'accepted')} className="rounded-md border border-emerald-300/25 px-2 py-1 text-emerald-200 disabled:opacity-40">Accepted</button><button type="button" disabled={busyId === assignment.id} onClick={() => void recordContractorResponse(assignment.id, 'rejected')} className="rounded-md border border-red-300/25 px-2 py-1 text-red-200 disabled:opacity-40">Declined</button></div>}</div>)}</div>}
+                    {!!lead.lead_assignments?.length && <p className="mt-2 text-xs text-white/40">Legacy contractor assignment history is available under future integrations.</p>}
                     <p className="mt-1 text-sm text-white/50">{lead.service_address ? `${lead.service_address}, ` : ''}{lead.city || 'Houston'} {lead.zip}</p>
                     {lead.message && <p className="mt-2 text-sm leading-6 text-white/65">“{lead.message}”</p>}
                     {lead.issue_answers && Object.entries(lead.issue_answers).filter(([, answer]) => answer).length > 0 && <ul className="mt-2 space-y-1 text-xs text-white/50">{Object.entries(lead.issue_answers).filter(([, answer]) => answer).map(([question, answer]) => <li key={question}>{question} <span className="text-white/75">{answer}</span></li>)}</ul>}
@@ -294,9 +286,8 @@ export function LeadInboxShell({
                     {lead.qualification_status === 'duplicate' && lead.duplicate_of && <p className="mt-2 text-xs text-amber-200">Potential duplicate of request {lead.duplicate_of.slice(0, 8).toUpperCase()}; operator review required.</p>}
                     {!!lead.activity?.length && <details className="mt-3 text-xs text-white/50"><summary className="cursor-pointer text-white/65">Activity history ({lead.activity.length})</summary><ul className="mt-2 space-y-2 border-l border-white/10 pl-3">{lead.activity.map((event) => <li key={event.id}><span className="text-amber-200">{event.activity_type}</span> · {event.description}<span className="ml-2 text-white/35">{when(event.created_at)}</span></li>)}</ul></details>}
                     <CallLogForm leadId={lead.id} assignmentId={lead.lead_assignments?.find((assignment) => ['pending_notification', 'notified', 'acknowledged', 'accepted'].includes(assignment.status))?.id} onSaved={() => router.refresh()} />
-                    {lead.qualification_status === 'qualified' && !lead.lead_assignments?.some((assignment) => ['pending_notification', 'notified', 'acknowledged', 'accepted'].includes(assignment.status)) && <div className="mt-3 flex flex-wrap items-center gap-2"><select aria-label={`Contractor for ${lead.name}`} className="min-w-48" value={assignmentChoices[lead.id] || ''} onChange={(event) => setAssignmentChoices((choices) => ({ ...choices, [lead.id]: event.target.value }))}><option value="">Select eligible contractor</option>{contractors.filter((contractor) => contractor.status === 'active' && contractor.assignment_status === 'enabled' && contractor.contractor_services.some((service) => service.is_active && service.service_code === SERVICE_CODES[lead.job_type]) && contractor.contractor_service_areas.some((area) => area.is_active && area.zip_code === lead.zip)).map((contractor) => <option key={contractor.id} value={contractor.id}>{contractor.company_name}</option>)}</select><button type="button" disabled={busyId === lead.id || !assignmentChoices[lead.id]} onClick={() => void assignLead(lead.id)} className="rounded-lg border border-amber-300/40 px-3 py-2 text-xs text-amber-200 disabled:opacity-40">Assign manually</button></div>}
+                    {!lead.sharing_consent_at && <p className="mt-2 text-xs text-amber-200/70">Homeowner sharing consent was not recorded; do not forward this request to a provider.</p>}
                     <p className="mt-2 text-sm text-amber-200">Preferred: {lead.preferred_date || 'No date'} · {lead.preferred_window || 'No time window'} — {lead.appointment_status || 'pending'} confirmation</p>
-                    {['serviced', 'completed'].includes(lead.status) && lead.lead_assignments?.some((assignment) => assignment.status === 'accepted') && <HomeownerConfirmationLink leadId={lead.id} state={lead.homeowner_completion_status} />}
                     {!!lead.photo_urls?.length && <div className="mt-3 flex flex-wrap gap-2">{lead.photo_urls.map((url, index) => <a key={url} href={url} target="_blank" rel="noreferrer" className="overflow-hidden rounded-lg border border-white/15"><img src={url} alt={`Customer photo ${index + 1}`} className="h-24 w-24 object-cover" /></a>)}</div>}
                     <div className="mt-4 grid gap-2 sm:grid-cols-[1fr_auto]">
                       <textarea aria-label={`Internal notes for ${lead.name}`} placeholder="Private internal notes" className="min-h-16 rounded-xl border border-white/10 bg-black/20 p-3 text-sm" value={noteDrafts[lead.id] ?? lead.notes ?? ''} onChange={(event) => setNoteDrafts((drafts) => ({ ...drafts, [lead.id]: event.target.value }))} />
