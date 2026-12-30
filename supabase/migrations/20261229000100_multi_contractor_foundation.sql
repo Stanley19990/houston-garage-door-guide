@@ -96,7 +96,11 @@ alter table public.leads
   add column if not exists qualified_at timestamptz,
   add column if not exists duplicate_of uuid references public.leads(id) on delete set null,
   add column if not exists sharing_consent_at timestamptz,
-  add column if not exists sharing_consent_version text;
+  add column if not exists sharing_consent_version text,
+  add column if not exists homeowner_confirmation_token_hash text,
+  add column if not exists homeowner_confirmation_expires_at timestamptz,
+  add column if not exists homeowner_completion_status text check (homeowner_completion_status in ('pending', 'confirmed', 'disputed')),
+  add column if not exists homeowner_completion_confirmed_at timestamptz;
 alter table public.leads drop constraint if exists leads_status_check;
 alter table public.leads add constraint leads_status_check check (status in (
   'new', 'contacted', 'quoted', 'sold', 'spam', 'qualifying', 'qualified', 'unassigned',
@@ -127,6 +131,7 @@ create table if not exists public.lead_assignments (
   expires_at timestamptz,
   rejection_reason text,
   contractor_notes text,
+  fallback_processed_at timestamptz,
   assigned_by uuid references auth.users(id) on delete set null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -360,6 +365,8 @@ create table if not exists public.lead_disputes (
   resolved_at timestamptz
 );
 create index if not exists lead_disputes_contractor_status_idx on public.lead_disputes (contractor_id, status, created_at desc);
+create unique index if not exists lead_disputes_one_open_per_contractor_lead_idx
+  on public.lead_disputes (contractor_id, lead_id) where status in ('open', 'under_review');
 
 create table if not exists public.lead_call_logs (
   id uuid primary key default gen_random_uuid(),
@@ -601,24 +608,34 @@ declare
   v_minutes integer;
   v_assignment_id uuid;
   v_expired integer := 0;
+  v_declined integer := 0;
   v_reassigned integer := 0;
   v_unassigned integer := 0;
 begin
   if p_batch_size < 1 or p_batch_size > 500 then raise exception 'invalid_batch_size'; end if;
   for v_item in
-    select a.id, a.lead_id, a.contractor_id
+    select a.id, a.lead_id, a.contractor_id, a.status
     from public.lead_assignments a
-    where a.status in ('pending_notification', 'notified', 'acknowledged')
-      and a.expires_at is not null and a.expires_at <= now()
+    where (a.status in ('pending_notification', 'notified', 'acknowledged') and a.expires_at is not null and a.expires_at <= now())
+       or (a.status = 'rejected' and a.fallback_processed_at is null)
     order by a.expires_at
     limit p_batch_size
     for update skip locked
   loop
     select * into v_lead from public.leads where id = v_item.lead_id for update;
-    update public.lead_assignments set status = 'expired' where id = v_item.id;
-    insert into public.lead_activity (lead_id, assignment_id, contractor_id, activity_type, description)
-    values (v_item.lead_id, v_item.id, v_item.contractor_id, 'assignment_expired', 'Contractor response target passed without acceptance; assignment expired by scheduler.');
-    v_expired := v_expired + 1;
+    if v_item.status = 'rejected' then
+      v_declined := v_declined + 1;
+    else
+      update public.lead_assignments set status = 'expired' where id = v_item.id;
+      insert into public.lead_activity (lead_id, assignment_id, contractor_id, activity_type, description)
+      values (v_item.lead_id, v_item.id, v_item.contractor_id, 'assignment_expired', 'Contractor response target passed without acceptance; assignment expired by scheduler.');
+      v_expired := v_expired + 1;
+    end if;
+    if exists (select 1 from public.lead_assignments a where a.lead_id = v_lead.id
+      and a.status in ('pending_notification', 'notified', 'acknowledged', 'accepted')) then
+      update public.lead_assignments set fallback_processed_at = now() where id = v_item.id;
+      continue;
+    end if;
     v_service_code := case v_lead.job_type
       when 'Garage Door Repair' then 'garage_door_repair'
       when 'Garage Door Installation' then 'garage_door_installation'
@@ -668,9 +685,10 @@ begin
       values (v_lead.id, 'lead_unassigned', 'No new eligible contractor was available after the response target expired.');
       v_unassigned := v_unassigned + 1;
     end if;
+    update public.lead_assignments set fallback_processed_at = now() where id = v_item.id;
     v_assignment_id := null;
   end loop;
-  return jsonb_build_object('expired', v_expired, 'reassigned', v_reassigned, 'unassigned', v_unassigned);
+  return jsonb_build_object('expired', v_expired, 'declined_processed', v_declined, 'reassigned', v_reassigned, 'unassigned', v_unassigned);
 end;
 $$;
 revoke all on function public.expire_and_reassign_leads(integer) from public, anon, authenticated;
@@ -750,6 +768,28 @@ end;
 $$;
 revoke all on function public.issue_contractor_invoice(uuid, uuid) from public, anon, authenticated;
 grant execute on function public.issue_contractor_invoice(uuid, uuid) to service_role;
+
+create or replace function public.mark_overdue_contractor_invoices()
+returns integer language plpgsql security definer set search_path = '' as $$
+declare v_count integer;
+begin
+  with changed as (
+    update public.contractor_invoices i set status = 'overdue'
+    where i.status in ('issued', 'partially_paid') and i.due_at is not null and i.due_at <= now()
+      and i.total_cents > coalesce((select -sum(l.amount_cents)::integer from public.contractor_ledger l
+        where l.invoice_id = i.id and l.transaction_type = 'payment'), 0)
+    returning i.contractor_id, i.id, i.invoice_number
+  )
+  insert into public.contractor_activity (contractor_id, activity_type, description, new_value)
+  select c.contractor_id, 'invoice_overdue', 'Invoice passed its due date with a balance outstanding.',
+    jsonb_build_object('invoice_id', c.id, 'invoice_number', c.invoice_number)
+  from changed c;
+  get diagnostics v_count = row_count;
+  return v_count;
+end;
+$$;
+revoke all on function public.mark_overdue_contractor_invoices() from public, anon, authenticated;
+grant execute on function public.mark_overdue_contractor_invoices() to service_role;
 
 create or replace function public.record_contractor_payment(
   p_invoice_id uuid,
@@ -854,6 +894,57 @@ $$;
 revoke all on function public.record_contractor_credit(uuid, integer, text, uuid, text, uuid) from public, anon, authenticated;
 grant execute on function public.record_contractor_credit(uuid, integer, text, uuid, text, uuid) to service_role;
 
+create or replace function public.resolve_lead_dispute(
+  p_dispute_id uuid,
+  p_resolution text,
+  p_resolution_notes text,
+  p_credit_cents integer default null,
+  p_reviewed_by uuid default null
+)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  v_dispute public.lead_disputes%rowtype;
+  v_charged bigint;
+  v_credited bigint;
+  v_invoice_id uuid;
+  v_invoice_status text;
+  v_invoice_total integer;
+  v_paid bigint;
+begin
+  if p_resolution not in ('approved', 'rejected') or char_length(trim(coalesce(p_resolution_notes, ''))) < 3 then raise exception 'invalid_dispute_resolution'; end if;
+  select * into v_dispute from public.lead_disputes where id = p_dispute_id for update;
+  if not found or v_dispute.status not in ('open', 'under_review') then raise exception 'dispute_not_reviewable'; end if;
+  if p_resolution = 'approved' then
+    if p_credit_cents is null or p_credit_cents <= 0 then raise exception 'approved_dispute_requires_credit'; end if;
+    select coalesce(sum(amount_cents), 0) into v_charged from public.contractor_ledger
+    where contractor_id = v_dispute.contractor_id and lead_id = v_dispute.lead_id and transaction_type = 'lead_charge';
+    select coalesce(-sum(amount_cents), 0) into v_credited from public.contractor_ledger
+    where contractor_id = v_dispute.contractor_id and lead_id = v_dispute.lead_id and transaction_type = 'credit';
+    if p_credit_cents > greatest(v_charged - v_credited, 0) then raise exception 'credit_exceeds_lead_charge'; end if;
+    select i.id, i.status, i.total_cents into v_invoice_id, v_invoice_status, v_invoice_total
+    from public.contractor_ledger l join public.contractor_invoices i on i.id = l.invoice_id
+    where l.contractor_id = v_dispute.contractor_id and l.lead_id = v_dispute.lead_id and l.transaction_type = 'lead_charge'
+    order by l.created_at desc limit 1 for update of i;
+    if v_invoice_id is not null then
+      select coalesce(-sum(amount_cents), 0) into v_paid from public.contractor_ledger
+      where invoice_id = v_invoice_id and transaction_type = 'payment';
+      if v_invoice_status in ('paid', 'void') or p_credit_cents > greatest(v_invoice_total - v_paid, 0) then v_invoice_id := null; end if;
+    end if;
+    perform public.record_contractor_credit(v_dispute.contractor_id, p_credit_cents,
+      'Approved credit for lead dispute ' || p_dispute_id::text, v_invoice_id,
+      p_dispute_id::text || ':dispute-credit', p_reviewed_by);
+  end if;
+  update public.lead_disputes set status = p_resolution, resolution_notes = left(trim(p_resolution_notes), 3000),
+    credit_amount_cents = case when p_resolution = 'approved' then p_credit_cents else null end,
+    reviewed_by = p_reviewed_by, resolved_at = now() where id = p_dispute_id;
+  insert into public.lead_activity (lead_id, contractor_id, activity_type, description, performed_by)
+  values (v_dispute.lead_id, v_dispute.contractor_id, 'lead_dispute_' || p_resolution,
+    'Operator ' || p_resolution || ' a contractor dispute: ' || left(trim(p_resolution_notes), 500), p_reviewed_by);
+end;
+$$;
+revoke all on function public.resolve_lead_dispute(uuid, text, text, integer, uuid) from public, anon, authenticated;
+grant execute on function public.resolve_lead_dispute(uuid, text, text, integer, uuid) to service_role;
+
 create or replace function public.contractor_ledger_balance(p_contractor_id uuid, p_auth_user_id uuid)
 returns bigint language plpgsql stable security definer set search_path = '' as $$
 declare
@@ -870,6 +961,32 @@ $$;
 revoke all on function public.contractor_ledger_balance(uuid, uuid) from public, anon, authenticated;
 grant execute on function public.contractor_ledger_balance(uuid, uuid) to service_role;
 
+create or replace function public.contractor_open_dispute(p_assignment_id uuid, p_auth_user_id uuid, p_reason text, p_description text)
+returns uuid language plpgsql security definer set search_path = '' as $$
+declare
+  v_assignment public.lead_assignments%rowtype;
+  v_dispute_id uuid;
+begin
+  if p_reason not in ('duplicate', 'invalid_contact', 'outside_service_area', 'service_mismatch', 'other')
+    or char_length(trim(coalesce(p_description, ''))) < 10 then raise exception 'invalid_dispute'; end if;
+  select * into v_assignment from public.lead_assignments where id = p_assignment_id and status = 'accepted' for update;
+  if not found then raise exception 'accepted_assignment_not_found'; end if;
+  if not exists (select 1 from public.contractor_users u join public.contractors c on c.id = u.contractor_id
+    where u.auth_user_id = p_auth_user_id and u.contractor_id = v_assignment.contractor_id and u.status = 'active' and c.status = 'active') then
+    raise exception 'contractor_access_denied';
+  end if;
+  insert into public.lead_disputes (contractor_id, lead_id, reason, description, status)
+  values (v_assignment.contractor_id, v_assignment.lead_id, p_reason, left(trim(p_description), 3000), 'open')
+  returning id into v_dispute_id;
+  insert into public.lead_activity (lead_id, assignment_id, contractor_id, activity_type, description, performed_by)
+  values (v_assignment.lead_id, v_assignment.id, v_assignment.contractor_id, 'contractor_dispute_opened',
+    'Contractor submitted a lead dispute for operator review.', p_auth_user_id);
+  return v_dispute_id;
+end;
+$$;
+revoke all on function public.contractor_open_dispute(uuid, uuid, text, text) from public, anon, authenticated;
+grant execute on function public.contractor_open_dispute(uuid, uuid, text, text) to service_role;
+
 create or replace function public.admin_contractor_balances()
 returns table(contractor_id uuid, balance_cents bigint)
 language sql stable security definer set search_path = '' as $$
@@ -879,6 +996,65 @@ language sql stable security definer set search_path = '' as $$
 $$;
 revoke all on function public.admin_contractor_balances() from public, anon, authenticated;
 grant execute on function public.admin_contractor_balances() to service_role;
+
+create or replace function public.issue_homeowner_confirmation(p_lead_id uuid, p_token_hash text, p_expires_at timestamptz)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  v_lead public.leads%rowtype;
+begin
+  if p_token_hash !~ '^[0-9a-f]{64}$' or p_expires_at <= now() then raise exception 'invalid_confirmation_token'; end if;
+  select * into v_lead from public.leads where id = p_lead_id for update;
+  if not found or v_lead.status not in ('serviced', 'completed') then raise exception 'service_not_ready_for_confirmation'; end if;
+  if not exists (select 1 from public.lead_assignments a where a.lead_id = p_lead_id and a.status = 'accepted') then raise exception 'accepted_assignment_not_found'; end if;
+  update public.leads set homeowner_confirmation_token_hash = p_token_hash,
+    homeowner_confirmation_expires_at = p_expires_at, homeowner_completion_status = 'pending',
+    homeowner_completion_confirmed_at = null where id = p_lead_id;
+  insert into public.lead_activity (lead_id, activity_type, description)
+  values (p_lead_id, 'homeowner_confirmation_requested', 'Operator prepared a one-time homeowner service confirmation link.');
+end;
+$$;
+revoke all on function public.issue_homeowner_confirmation(uuid, text, timestamptz) from public, anon, authenticated;
+grant execute on function public.issue_homeowner_confirmation(uuid, text, timestamptz) to service_role;
+
+create or replace function public.submit_homeowner_confirmation(p_token_hash text, p_outcome text, p_feedback text default null)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_lead public.leads%rowtype;
+  v_assignment public.lead_assignments%rowtype;
+begin
+  if p_outcome not in ('confirmed', 'disputed') then raise exception 'invalid_homeowner_outcome'; end if;
+  if p_outcome = 'disputed' and char_length(trim(coalesce(p_feedback, ''))) < 5 then raise exception 'dispute_feedback_required'; end if;
+  select * into v_lead from public.leads
+  where homeowner_confirmation_token_hash = p_token_hash and homeowner_confirmation_expires_at > now()
+    and homeowner_completion_status = 'pending' and status in ('serviced', 'completed')
+  for update;
+  if not found then raise exception 'confirmation_link_invalid_or_expired'; end if;
+  select * into v_assignment from public.lead_assignments a
+  where a.lead_id = v_lead.id and a.status = 'accepted'
+  order by a.assigned_at desc limit 1;
+  if not found then raise exception 'accepted_assignment_not_found'; end if;
+  if p_outcome = 'disputed' and exists (select 1 from public.lead_disputes d
+    where d.contractor_id = v_assignment.contractor_id and d.lead_id = v_lead.id and d.status in ('open', 'under_review')) then
+    raise exception 'completion_dispute_already_open';
+  end if;
+  update public.leads set homeowner_completion_status = p_outcome,
+    homeowner_completion_confirmed_at = case when p_outcome = 'confirmed' then now() else null end,
+    homeowner_confirmation_token_hash = null, homeowner_confirmation_expires_at = null
+  where id = v_lead.id;
+  if p_outcome = 'confirmed' then
+    insert into public.lead_activity (lead_id, assignment_id, contractor_id, activity_type, description)
+    values (v_lead.id, v_assignment.id, v_assignment.contractor_id, 'homeowner_completion_confirmed', 'Homeowner confirmed service completion using a one-time link.');
+  else
+    insert into public.lead_disputes (contractor_id, lead_id, reason, description, status)
+    values (v_assignment.contractor_id, v_lead.id, 'homeowner_completion', left(trim(p_feedback), 3000), 'open');
+    insert into public.lead_activity (lead_id, assignment_id, contractor_id, activity_type, description)
+    values (v_lead.id, v_assignment.id, v_assignment.contractor_id, 'homeowner_completion_disputed', 'Homeowner disputed service completion; an operator review is required.');
+  end if;
+  return jsonb_build_object('outcome', p_outcome, 'lead_reference', upper(substr(replace(v_lead.id::text, '-', ''), 1, 10)));
+end;
+$$;
+revoke all on function public.submit_homeowner_confirmation(text, text, text) from public, anon, authenticated;
+grant execute on function public.submit_homeowner_confirmation(text, text, text) to service_role;
 
 create or replace function public.process_new_lead(p_lead_id uuid)
 returns jsonb

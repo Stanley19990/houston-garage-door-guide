@@ -23,7 +23,7 @@ export default async function LeadInboxPage() {
   try {
     const { data, error } = await supabaseAdmin()
       .from('leads')
-      .select('id, created_at, name, phone, email, zip, city, service_address, job_type, urgency, message, issue_answers, additional_instructions, preferred_date, preferred_window, appointment_status, qualification_status, qualification_reason, duplicate_of, lead_assignments(id, contractor_id, assignment_sequence, status, agreed_price_cents, agreed_currency, billing_trigger, expires_at, contractors(company_name)), image_paths, source_path, status, notes')
+      .select('id, created_at, name, phone, email, zip, city, service_address, job_type, urgency, message, issue_answers, additional_instructions, preferred_date, preferred_window, appointment_status, homeowner_completion_status, qualification_status, qualification_reason, duplicate_of, lead_assignments(id, contractor_id, assignment_sequence, status, agreed_price_cents, agreed_currency, billing_trigger, expires_at, contractors(company_name)), image_paths, source_path, status, notes')
       .order('created_at', { ascending: false })
       .limit(500)
 

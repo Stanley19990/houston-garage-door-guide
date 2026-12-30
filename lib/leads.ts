@@ -17,6 +17,7 @@ export interface Lead {
   preferred_date: string | null
   preferred_window: string | null
   appointment_status: 'pending' | 'confirmed' | 'declined'
+  homeowner_completion_status?: 'pending' | 'confirmed' | 'disputed' | null
   qualification_status?: 'pending' | 'qualified' | 'unqualified' | 'duplicate' | 'spam'
   qualification_reason?: string | null
   duplicate_of?: string | null
